@@ -81,7 +81,6 @@ Before opening a pull request:
 - run ShellCheck
 - test `u` on Ubuntu
 - update `README.md` if behavior changes
-- update `docs/EXTENDING.md` if the plugin contract changes
 
 ---
 
