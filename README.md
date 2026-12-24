@@ -2,6 +2,7 @@
 
 [![Clones](https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/KamishiroIyamoto/system-updater/badges/clones.json&query=$.total_short&label=Clones&logo=github&logoColor=white)](https://github.com/KamishiroIyamoto/system-updater)
 [![Views](https://img.shields.io/badge/dynamic/json?url=https://raw.githubusercontent.com/KamishiroIyamoto/system-updater/badges/views.json&query=$.total_short&label=Views&logo=github&logoColor=white)](https://github.com/KamishiroIyamoto/system-updater)
+[![ShellCheck](https://img.shields.io/github/actions/workflow/status/KamishiroIyamoto/system-updater/shellcheck.yml?label=build&logo=github&logoColor=white)](https://github.com/KamishiroIyamoto/system-updater/actions/workflows/shellcheck.yml)
 [![License](https://img.shields.io/github/license/KamishiroIyamoto/system-updater?logo=github&logoColor=white&color=blue&label=License)](https://github.com/KamishiroIyamoto/system-updater/blob/main/LICENSE)
 
 A small, beautiful, and extensible system updater for Ubuntu and Debian‑based distributions.

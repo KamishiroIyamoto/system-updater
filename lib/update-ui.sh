@@ -241,17 +241,16 @@ run_parallel() {
 
         for (( i = start; i < start + max_jobs && i < total; i++ )); do
             (
-                # shellcheck disable=SC2086
                 eval "${commands[$i]}"
             ) >> "${job_logs[$i]}" 2>&1 &
-            pids[$i]=$!
+            pids[i]=$!
         done
 
         for (( i = start; i < start + max_jobs && i < total; i++ )); do
-            if wait "${pids[$i]}"; then
-                statuses[$i]=0
+            if wait "${pids[i]}"; then
+                statuses[i]=0
             else
-                statuses[$i]=1
+                statuses[i]=1
             fi
         done
 
@@ -260,7 +259,7 @@ run_parallel() {
 
     local overall=0
     for (( i = 0; i < total; i++ )); do
-        if (( statuses[$i] != 0 )); then
+        if (( statuses[i] != 0 )); then
             overall=1
             break
         fi
@@ -273,7 +272,7 @@ run_parallel() {
     fi
 
     for (( i = 0; i < total; i++ )); do
-        if (( statuses[$i] == 0 )); then
+        if (( statuses[i] == 0 )); then
             printf '   ✅ %s\n' "${labels[$i]}"
         else
             printf '   ❌ %s  📄 %s%s%s\n' \
@@ -294,7 +293,7 @@ ensure_sudo() {
     fi
 
     info "🔐 Requesting administrator privileges..."
-    sudo -v >> "$LOG_FILE" 2>&1
+    sudo -v
 
     (
         while true; do

@@ -42,6 +42,7 @@ fi
 # UI
 # -----------------------------------------------------------------------------
 
+# shellcheck disable=SC2034
 UI_NAME="u"
 # shellcheck source=/dev/null
 source "$HOME/.local/lib/update-ui.sh"

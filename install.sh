@@ -57,6 +57,7 @@ add_to_path() {
         return 0
     fi
 
+    # shellcheck disable=SC2016
     printf '\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$shell_rc"
     echo "✅ Added ~/.local/bin to PATH in ${shell_rc}"
     echo "   Restart your terminal or run: source ${shell_rc}"
