@@ -208,6 +208,12 @@ rm -f ~/.local/bin/update-*
 
 ---
 
+## Contributing
+
+See [CONTRIBUTING.md](docs/CONTRIBUTING.md).
+
+---
+
 ## License
 
 MIT
