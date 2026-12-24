@@ -1,15 +1,21 @@
 #!/bin/bash
 set -euo pipefail
 
-REPO_RAW="${REPO_RAW:-https://raw.githubusercontent.com/KamishiroIyamoto/system-updater/main}"
+REPO_RAW="https://raw.githubusercontent.com/KamishiroIyamoto/system-updater/main"
 
 INSTALL_BIN="${HOME}/.local/bin"
 INSTALL_LIB="${HOME}/.local/lib"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_SELF="${BASH_SOURCE[0]:-}"
+SCRIPT_DIR=""
+
+if [[ -n "$_SELF" && -f "$_SELF" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "$_SELF")" && pwd)"
+fi
+
 LOCAL_SOURCE=""
 
-if [[ -f "${SCRIPT_DIR}/lib/update-ui.sh" ]]; then
+if [[ -n "$SCRIPT_DIR" && -f "${SCRIPT_DIR}/lib/update-ui.sh" ]]; then
     LOCAL_SOURCE="$SCRIPT_DIR"
 fi
 
