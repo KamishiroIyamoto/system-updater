@@ -42,12 +42,13 @@ Once installed there, `u` picks them up automatically. No changes to `u` are nee
 
 ## Installation
 
-### One-line install
+### One-click install
 
 ```bash
 curl -fsSL \
   https://raw.githubusercontent.com/KamishiroIyamoto/system-updater/main/install.sh \
-  bash
+  -o /tmp/install.sh
+bash /tmp/install.sh
 ```
 
 Then install any extensions you want from **[the extensions repository](https://github.com/KamishiroIyamoto/system-updater-extensions)**.
