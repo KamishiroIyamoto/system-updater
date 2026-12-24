@@ -1,0 +1,197 @@
+#!/bin/bash
+set -euo pipefail
+
+# -----------------------------------------------------------------------------
+# Help
+# -----------------------------------------------------------------------------
+
+if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then
+    cat <<'EOF'
+system-updater - u
+
+Usage:
+  u
+
+Updates:
+  - APT packages
+  - Flatpak applications
+  - Snap packages
+  - firmware metadata and firmware, when fwupdmgr is available
+  - every executable plugin in ~/.local/bin/update-*
+
+Environment:
+  UPDATE_JOBS=3                 Number of plugin jobs run in parallel.
+  UPDATE_SKIP_PLUGINS="a b"     Plugin names to skip.
+  UPDATE_USE_APT_FAST=1         Use apt-fast instead of apt when installed.
+  UPDATE_APT_PIPELINE=1         Enable APT HTTP pipelining options.
+  UPDATE_FLATPAK_PARALLEL=1     Update Flatpak refs in parallel.
+  UPDATE_FLATPAK_JOBS=3         Flatpak parallel job count.
+  UPDATE_LOG_DIR=...            Override the log directory.
+
+Logs:
+  ~/.local/state/system-update/
+
+Exit codes:
+  0  success
+  1  one or more critical steps failed
+EOF
+    exit 0
+fi
+
+# -----------------------------------------------------------------------------
+# UI
+# -----------------------------------------------------------------------------
+
+UI_NAME="u"
+# shellcheck source=/dev/null
+source "$HOME/.local/lib/update-ui.sh"
+
+# -----------------------------------------------------------------------------
+# APT
+# -----------------------------------------------------------------------------
+
+APT_CMD="apt"
+
+if [[ "${UPDATE_USE_APT_FAST:-0}" == "1" ]] && command -v apt-fast >/dev/null 2>&1; then
+    APT_CMD="apt-fast"
+fi
+
+APT_OPTS=()
+
+if [[ "${UPDATE_APT_PIPELINE:-0}" == "1" ]]; then
+    APT_OPTS=(
+        -o Acquire::Queue-Mode=access
+        -o Acquire::http::Pipeline-Depth=5
+    )
+fi
+
+apt_update() {
+    sudo "$APT_CMD" "${APT_OPTS[@]}" update
+}
+
+apt_full_upgrade() {
+    sudo "$APT_CMD" "${APT_OPTS[@]}" full-upgrade -y
+}
+
+apt_autoremove() {
+    sudo "$APT_CMD" "${APT_OPTS[@]}" autoremove --purge -y
+}
+
+apt_autoclean() {
+    sudo "$APT_CMD" "${APT_OPTS[@]}" autoclean -y
+}
+
+# -----------------------------------------------------------------------------
+# Flatpak
+# -----------------------------------------------------------------------------
+
+flatpak_update() {
+    if [[ "${UPDATE_FLATPAK_PARALLEL:-0}" == "1" ]]; then
+        local refs=()
+
+        mapfile -t refs < <(
+            flatpak remote-ls --updates --columns=ref 2>/dev/null || true
+        )
+
+        if (( ${#refs[@]} > 0 )); then
+            printf '%s\n' "${refs[@]}" |
+                xargs -r -P "${UPDATE_FLATPAK_JOBS:-3}" -I{} \
+                flatpak update -y "{}"
+            return $?
+        fi
+    fi
+
+    flatpak update -y || sudo flatpak update -y
+}
+
+flatpak_cleanup() {
+    flatpak uninstall --unused -y || sudo flatpak uninstall --unused -y
+}
+
+# -----------------------------------------------------------------------------
+# Firmware
+# -----------------------------------------------------------------------------
+
+firmware_refresh() {
+    sudo fwupdmgr refresh --force
+}
+
+firmware_update() {
+    sudo fwupdmgr update -y
+}
+
+# -----------------------------------------------------------------------------
+# Main
+# -----------------------------------------------------------------------------
+
+START_TIME="$(date +%s)"
+
+header "System update"
+
+ensure_sudo
+
+# APT must run first: it owns dpkg and APT locks.
+step_fn "📦 APT: refresh package lists" apt_update
+step_fn "📦 APT: install updates (full-upgrade)" apt_full_upgrade
+step_fn "🧹 APT: remove obsolete packages" apt_autoremove
+
+# Flatpak and Snap are independent of each other.
+CORE_SPECS=()
+
+if command -v flatpak >/dev/null 2>&1; then
+    CORE_SPECS+=("🗃️  Flatpak|flatpak_update")
+fi
+
+if command -v snap >/dev/null 2>&1; then
+    CORE_SPECS+=("📸 Snap|sudo snap refresh")
+fi
+
+if (( ${#CORE_SPECS[@]} > 0 )); then
+    run_parallel "Package manager updates" 2 "${CORE_SPECS[@]}" || true
+else
+    info "No Flatpak or Snap installation found. Skipping."
+fi
+
+# Clean up Flatpak runtimes after Flatpak updates.
+if command -v flatpak >/dev/null 2>&1; then
+    step_fn "🧹 Flatpak: remove unused runtimes" flatpak_cleanup || true
+fi
+
+# Discover every executable ~/.local/bin/update-* plugin.
+PLUGIN_SPECS=()
+SKIP_LIST=" ${UPDATE_SKIP_PLUGINS:-} "
+
+for updater in "$HOME/.local/bin"/update-*; do
+    [[ -x "$updater" ]] || continue
+
+    plugin_name="$(basename "$updater")"
+    plugin_name="${plugin_name#update-}"
+
+    if [[ "$SKIP_LIST" == *" $plugin_name "* ]]; then
+        continue
+    fi
+
+    PLUGIN_SPECS+=("🔧 ${plugin_name^}|$updater")
+done
+
+if (( ${#PLUGIN_SPECS[@]} > 0 )); then
+    run_parallel \
+        "Application updates" \
+        "${UPDATE_JOBS:-3}" \
+        "${PLUGIN_SPECS[@]}" || true
+else
+    info "No user updater plugins found in ~/.local/bin/update-*."
+fi
+
+# APT cache cleanup is safe after all APT-based plugins have finished.
+step_fn "🧹 APT: clean package cache" apt_autoclean || true
+
+# Firmware is optional.
+if command -v fwupdmgr >/dev/null 2>&1; then
+    step_fn "⚙️  Firmware: refresh metadata" firmware_refresh || true
+    step_fn "⚙️  Firmware: apply updates" firmware_update || true
+else
+    info "fwupdmgr not installed. Skipping firmware updates."
+fi
+
+footer $(( $(date +%s) - START_TIME ))
