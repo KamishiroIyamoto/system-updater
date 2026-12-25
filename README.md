@@ -18,6 +18,7 @@ A small, beautiful, and extensible system updater for Ubuntu and Debian‑based 
 - ✅ Optional parallel Flatpak updates
 - ✅ Optional `apt-fast` support
 - ✅ Safe ordering: APT runs before APT-based plugins
+- ✅ Optional autostart: run `u` on every boot via a systemd service
 
 ---
 
@@ -37,6 +38,7 @@ Once installed there, `u` picks them up automatically. No changes to `u` are nee
 - `snap` - optional
 - `fwupdmgr` - optional
 - `apt-fast` - optional
+- `systemd` - optional, for autostart
 
 ---
 
@@ -49,6 +51,15 @@ curl -fsSL \
   https://raw.githubusercontent.com/KamishiroIyamoto/system-updater/main/install.sh \
   -o /tmp/install.sh
 bash /tmp/install.sh
+```
+
+By default the installer also creates and enables a systemd service
+that runs `u` on every boot. See [Autostart](#autostart) below.
+
+To install without autostart:
+
+```bash
+bash /tmp/install.sh --no-autostart
 ```
 
 Then install any extensions you want from **[the extensions repository](https://github.com/KamishiroIyamoto/system-updater-extensions)**.
@@ -121,6 +132,25 @@ u --help
 
 ---
 
+## Autostart
+
+The installer creates a systemd service that runs `u` on every boot.
+See [docs/AUTOSTART.md](docs/AUTOSTART.md) for details.
+
+Disable it with:
+
+```bash
+bash /tmp/install.sh --no-autostart
+```
+
+or:
+
+```bash
+sudo systemctl disable system-updater.service
+```
+
+---
+
 ## Performance notes
 
 ### APT
@@ -169,6 +199,9 @@ Parallel plugin jobs create per-job logs:
 ~/.local/state/system-update/u-job-<pid>-<index>.log
 ```
 
+Logs are kept only when at least one step failed. If everything succeeded,
+the log files are removed automatically.
+
 Clean old logs:
 
 ```bash
@@ -194,10 +227,20 @@ Short version:
 
 ## Uninstall
 
+Remove the core files:
+
 ```bash
 rm -f ~/.local/bin/u
 rm -f ~/.local/lib/update-ui.sh
 rm -rf ~/.local/state/system-update
+```
+
+Remove the autostart service:
+
+```bash
+sudo systemctl disable system-updater.service
+sudo rm /etc/systemd/system/system-updater.service
+sudo systemctl daemon-reload
 ```
 
 Extensions from the extensions repository should be removed manually:
