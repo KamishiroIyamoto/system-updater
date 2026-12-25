@@ -21,7 +21,8 @@ Updates:
 
 Environment:
   UPDATE_JOBS=3                 Number of plugin jobs run in parallel.
-  UPDATE_SKIP_PLUGINS="a b"     Plugin names to skip.
+  UPDATE_SKIP_PLUGINS="a b"     Plugin names or packages to skip.
+                                "rscode" skips every rscode-* plugin.
   UPDATE_USE_APT_FAST=1         Use apt-fast instead of apt when installed.
   UPDATE_APT_PIPELINE=1         Enable APT HTTP pipelining options.
   UPDATE_FLATPAK_JOBS=3         Flatpak parallel job count.
@@ -205,9 +206,7 @@ if command -v flatpak >/dev/null 2>&1; then
     step_fn "🧹 Flatpak: remove unused runtimes" flatpak_cleanup || true
 fi
 
-# Discover every executable ~/.local/bin/update-* plugin.
 PLUGIN_SPECS=()
-SKIP_LIST=" ${UPDATE_SKIP_PLUGINS:-} "
 
 for updater in "$HOME/.local/bin"/update-*; do
     [[ -x "$updater" ]] || continue
@@ -215,7 +214,17 @@ for updater in "$HOME/.local/bin"/update-*; do
     plugin_name="$(basename "$updater")"
     plugin_name="${plugin_name#update-}"
 
-    if [[ "$SKIP_LIST" == *" $plugin_name "* ]]; then
+    skip=0
+    for skip_token in ${UPDATE_SKIP_PLUGINS:-}; do
+        case "$plugin_name" in
+            "$skip_token"|"$skip_token"-*)
+                skip=1
+                break
+                ;;
+        esac
+    done
+
+    if (( skip == 1 )); then
         continue
     fi
 

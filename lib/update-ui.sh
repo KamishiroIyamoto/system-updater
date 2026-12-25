@@ -458,3 +458,33 @@ ensure_sudo() {
         done
     ) 2>/dev/null &
 }
+
+# -----------------------------------------------------------------------------
+# Architecture detection
+# -----------------------------------------------------------------------------
+
+detect_arch() {
+    if command -v dpkg >/dev/null 2>&1; then
+        dpkg --print-architecture
+        return
+    fi
+
+    case "$(uname -m)" in
+        x86_64)  echo "amd64" ;;
+        aarch64) echo "arm64" ;;
+        armv7l)  echo "armhf" ;;
+        i686)    echo "i386" ;;
+        riscv64) echo "riscv64" ;;
+        *)       uname -m ;;
+    esac
+}
+
+detect_arch_aliases() {
+    case "$(detect_arch)" in
+        amd64) echo "amd64 x86_64 x64" ;;
+        arm64) echo "arm64 aarch64 armv8" ;;
+        armhf) echo "armhf armv7 armv7l" ;;
+        i386)  echo "i386 i686 x86" ;;
+        *)     detect_arch ;;
+    esac
+}
