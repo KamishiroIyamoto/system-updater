@@ -9,6 +9,11 @@
 # Optional:
 #   Define _script_cleanup() in your script to remove temporary files.
 #   The library trap will call it automatically on exit.
+#
+# Plugin reporting:
+#   Call report_updates "short description" when your plugin actually
+#   updates something. The main updater reads it and shows the description
+#   next to the plugin label. Do not call it when there is nothing to update.
 
 if [[ -z "${UI_NAME:-}" ]]; then
     echo "Error: UI_NAME must be set before sourcing update-ui.sh" >&2
@@ -30,6 +35,12 @@ else
 fi
 
 LINE="────────────────────────────────────────────────────────────"
+
+# -----------------------------------------------------------------------------
+# Failure tracking
+# -----------------------------------------------------------------------------
+
+UI_HAD_FAILURE=0
 
 # -----------------------------------------------------------------------------
 # Spinner
@@ -54,6 +65,24 @@ log() {
 }
 
 # -----------------------------------------------------------------------------
+# Plugin reporting
+# -----------------------------------------------------------------------------
+
+report_updates() {
+    local message="$1"
+    if [[ -n "${UI_UPDATE_REPORT:-}" ]]; then
+        printf '%s\n' "$message" >> "$UI_UPDATE_REPORT"
+    fi
+}
+
+_read_report() {
+    local file="$1"
+    if [[ -s "$file" ]]; then
+        awk 'BEGIN{s=""} {s=s (s?"; ":"") $0} END{print s}' "$file"
+    fi
+}
+
+# -----------------------------------------------------------------------------
 # Spinner internals
 # -----------------------------------------------------------------------------
 
@@ -75,9 +104,25 @@ _spin_start() {
     SPID=$!
 }
 
-_spin_stop() {
-    local state="${1:-ok}"
+_spin_start_search() {
+    SMSG="$1"
 
+    if [[ ! -t 1 ]]; then
+        return 0
+    fi
+
+    (
+        i=0
+        while true; do
+            printf '\r%s %s 🔎' "${SPIN[$i]}" "$SMSG"
+            i=$(( (i + 1) % 10 ))
+            sleep 0.08
+        done
+    ) &
+    SPID=$!
+}
+
+_spin_kill() {
     if [[ -n "$SPID" ]]; then
         kill "$SPID" 2>/dev/null || true
         wait "$SPID" 2>/dev/null || true
@@ -87,18 +132,57 @@ _spin_stop() {
     if [[ -t 1 ]]; then
         printf '\r\033[K'
     fi
+}
+
+_spin_clear() {
+    _spin_kill
+}
+
+_spin_stop() {
+    local state="${1:-ok}"
+
+    _spin_kill
 
     case "$state" in
         ok)
             printf '✅ %s\n' "$SMSG"
             ;;
         fail)
+            UI_HAD_FAILURE=1
             printf '❌ %s\n' "$SMSG"
             ;;
         warn)
             printf '⚠️  %s\n' "$SMSG"
             ;;
     esac
+}
+
+_spin_stop_search() {
+    local message="$1"
+    local state="$2"
+    local info="${3:-}"
+
+    _spin_kill
+
+    case "$state" in
+        ok)
+            printf '✅ %s: no updates\n' "$message"
+            ;;
+        found)
+            printf '✔️ %s — %s\n' "$message" "$info"
+            ;;
+        fail)
+            UI_HAD_FAILURE=1
+            printf '❌ %s\n' "$message"
+            ;;
+    esac
+}
+
+_spin_stop_apply() {
+    local message="$1"
+
+    _spin_kill
+    printf '✅ %s: installed\n' "$message"
 }
 
 # -----------------------------------------------------------------------------
@@ -113,6 +197,14 @@ _cleanup() {
     if [[ -n "${SPID:-}" ]]; then
         kill "$SPID" 2>/dev/null || true
         wait "$SPID" 2>/dev/null || true
+    fi
+
+    if (( UI_HAD_FAILURE == 0 )); then
+        rm -f "$LOG_FILE" || true
+        rm -f "$LOG_DIR/${UI_NAME}-job-$$-"*.log || true
+        rm -f "$LOG_DIR/${UI_NAME}-job-report-$$-"*.txt || true
+    else
+        printf '\n📄 Log: %s%s%s\n' "$DIM" "$LOG_FILE" "$NC"
     fi
 }
 
@@ -138,8 +230,6 @@ footer() {
     else
         printf '🎉 %sAll done%s\n' "$BOLD" "$NC"
     fi
-
-    printf '\n📄 Log: %s%s%s\n\n' "$DIM" "$LOG_FILE" "$NC"
 }
 
 info() {
@@ -170,7 +260,6 @@ step() {
         return 0
     else
         _spin_stop fail
-        printf '   📄 Log: %s%s%s\n' "$DIM" "$LOG_FILE" "$NC"
         return 1
     fi
 }
@@ -181,14 +270,65 @@ step_fn() {
     shift 2
 
     log "=== $message ==="
+
+    UI_UPDATE_REPORT="$(mktemp)"
+    export UI_UPDATE_REPORT
+
     _spin_start "$message"
 
     if "$function_name" "$@" >> "$LOG_FILE" 2>&1; then
-        _spin_stop ok
+        local report=""
+        report="$(_read_report "$UI_UPDATE_REPORT")"
+        rm -f "$UI_UPDATE_REPORT"
+        unset UI_UPDATE_REPORT
+
+        if [[ -n "$report" ]]; then
+            _spin_kill
+            printf '✅ %s — %s\n' "$message" "$report"
+        else
+            _spin_stop ok
+        fi
+        return 0
+    else
+        rm -f "$UI_UPDATE_REPORT"
+        unset UI_UPDATE_REPORT
+        _spin_stop fail
+        return 1
+    fi
+}
+
+# -----------------------------------------------------------------------------
+# Update step: check, then apply only when updates exist
+# -----------------------------------------------------------------------------
+
+step_update() {
+    local message="$1"
+    local check_fn="$2"
+    local apply_fn="$3"
+
+    log "=== $message ==="
+
+    _spin_start_search "$message"
+
+    local check_result=""
+    check_result="$("$check_fn" 2>/dev/null || true)"
+    log "check: $check_result"
+
+    if [[ -z "$check_result" ]]; then
+        _spin_stop_search "$message" ok
+        return 0
+    fi
+
+    _spin_stop_search "$message" found "$check_result"
+
+    log "=== $message (apply) ==="
+    _spin_start "$message"
+
+    if "$apply_fn" >> "$LOG_FILE" 2>&1; then
+        _spin_stop_apply "$message"
         return 0
     else
         _spin_stop fail
-        printf '   📄 Log: %s%s%s\n' "$DIM" "$LOG_FILE" "$NC"
         return 1
     fi
 }
@@ -209,6 +349,7 @@ run_parallel() {
     local -a labels=()
     local -a commands=()
     local -a job_logs=()
+    local -a job_reports=()
     local -a statuses=()
     local -a pids=()
 
@@ -221,6 +362,7 @@ run_parallel() {
         labels+=("$label")
         commands+=("$command")
         job_logs+=("$LOG_DIR/${UI_NAME}-job-$$-${index}.log")
+        job_reports+=("$LOG_DIR/${UI_NAME}-job-report-$$-${index}.txt")
 
         index=$(( index + 1 ))
     done
@@ -240,7 +382,10 @@ run_parallel() {
         pids=()
 
         for (( i = start; i < start + max_jobs && i < total; i++ )); do
+            : > "${job_reports[$i]}"
+
             (
+                export UI_UPDATE_REPORT="${job_reports[$i]}"
                 eval "${commands[$i]}"
             ) >> "${job_logs[$i]}" 2>&1 &
             pids[i]=$!
@@ -265,19 +410,29 @@ run_parallel() {
         fi
     done
 
-    if (( overall == 0 )); then
-        _spin_stop ok
-    else
-        _spin_stop fail
+    if (( overall != 0 )); then
+        UI_HAD_FAILURE=1
     fi
+
+    _spin_clear
+    printf '%s\n' "$title"
 
     for (( i = 0; i < total; i++ )); do
         if (( statuses[i] == 0 )); then
-            printf '   ✅ %s\n' "${labels[$i]}"
+            local report=""
+            report="$(_read_report "${job_reports[$i]}")"
+
+            if [[ -n "$report" ]]; then
+                printf '   ✅ %s — %s\n' "${labels[$i]}" "$report"
+            else
+                printf '   ✅ %s\n' "${labels[$i]}"
+            fi
         else
             printf '   ❌ %s  📄 %s%s%s\n' \
                 "${labels[$i]}" "$DIM" "${job_logs[$i]}" "$NC"
         fi
+
+        rm -f "${job_reports[$i]}"
     done
 
     return "$overall"
