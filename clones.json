@@ -1,0 +1,18 @@
+{
+  "badge": "90 (7d) \u2022 90 (all-time)",
+  "last7": 90,
+  "last7_short": "90",
+  "metric": "clones",
+  "repo": "KamishiroIyamoto/system-updater",
+  "schema": 1,
+  "since": "2026-12-11",
+  "total": 90,
+  "total_short": "90",
+  "updated": "2026-12-26",
+  "window": {
+    "count": 90,
+    "days": 14,
+    "uniques": 48
+  },
+  "window_short": "90"
+}
