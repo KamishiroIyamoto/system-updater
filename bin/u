@@ -62,6 +62,8 @@ if [[ "${UPDATE_APT_PIPELINE:-0}" == "1" ]]; then
     )
 fi
 
+APT_OPTS+=(-o DPkg::Lock::Timeout=60)
+
 apt_update() {
     sudo "$APT_CMD" "${APT_OPTS[@]}" update
 }
