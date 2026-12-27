@@ -65,7 +65,25 @@ fi
 APT_OPTS+=(-o DPkg::Lock::Timeout=60)
 
 apt_update() {
-    sudo "$APT_CMD" "${APT_OPTS[@]}" update
+    local max_attempts=5
+    local delay=5
+
+    local attempt=1
+    while (( attempt <= max_attempts )); do
+        if sudo "$APT_CMD" "${APT_OPTS[@]}" update; then
+            return 0
+        fi
+
+        if (( attempt < max_attempts )); then
+            echo "⏳ apt update: lock is busy, retrying in ${delay}s (attempt ${attempt}/${max_attempts})..."
+            sleep "$delay"
+        fi
+
+        attempt=$(( attempt + 1 ))
+    done
+
+    echo "❌ apt update failed after ${max_attempts} attempts."
+    return 1
 }
 
 apt_check_updates() {
