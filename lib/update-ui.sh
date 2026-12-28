@@ -404,7 +404,7 @@ run_parallel() {
     }
 
     local use_live_ui=0
-    if [[ -t 1 ]]; then
+    if [[ -t 1 ]] && command -v tput >/dev/null 2>&1 && tput cuu 1 >/dev/null 2>&1; then
         use_live_ui=1
     fi
 
@@ -466,7 +466,7 @@ run_parallel() {
         done
 
         if (( use_live_ui == 1 )); then
-            printf '\033[%dA' "$total"
+            tput cuu "$total"
             for (( i=0; i<total; i++ )); do
                 local line
                 case "${job_state[i]}" in
@@ -488,7 +488,8 @@ run_parallel() {
                         line="   ❌ ${labels[i]}  📄 ${DIM}${log_files[i]}${NC}"
                         ;;
                 esac
-                printf '\033[K%s\n' "$line"
+                tput el
+                printf '%s\n' "$line"
             done
             frame=$(( (frame + 1) % 10 ))
         fi

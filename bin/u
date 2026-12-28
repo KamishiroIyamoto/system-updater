@@ -283,7 +283,21 @@ eget_cleanup() {
 # -----------------------------------------------------------------------------
 
 firmware_refresh() {
-    sudo fwupdmgr refresh
+    local status=0
+    local output=""
+
+    output="$(sudo fwupdmgr refresh 2>&1)" || status=$?
+    printf '%s\n' "$output"
+
+    if (( status == 0 )); then
+        return 0
+    fi
+
+    if [[ "$output" == *"up to date"* ]]; then
+        return 0
+    fi
+
+    return "$status"
 }
 
 firmware_update() {
