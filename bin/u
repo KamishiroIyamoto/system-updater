@@ -16,6 +16,12 @@ Updates:
   - APT packages
   - Flatpak applications
   - Snap packages
+  - DNF / Zypper packages (if installed)
+  - Homebrew formulae and casks (if installed)
+  - Nix packages (if installed)
+  - Zero Install applications (if installed)
+  - Spack packages (if installed)
+  - eget-managed binaries (if installed)
   - firmware metadata and firmware, when fwupdmgr is available
   - every executable plugin in ~/.local/bin/update-*
 
@@ -25,7 +31,6 @@ Environment:
                                 "rscode" skips every rscode-* plugin.
   UPDATE_USE_APT_FAST=1         Use apt-fast instead of apt when installed.
   UPDATE_APT_PIPELINE=1         Enable APT HTTP pipelining options.
-  UPDATE_FLATPAK_JOBS=3         Flatpak parallel job count.
   UPDATE_LOG_DIR=...            Override the log directory.
 
 Logs:
@@ -170,12 +175,115 @@ snap_update() {
     sudo snap refresh
 }
 
+snap_cleanup() {
+    local disabled
+    disabled="$(snap list --all 2>/dev/null | awk '/disabled/{print $1, $3}' || true)"
+
+    if [[ -z "$disabled" ]]; then
+        return 0
+    fi
+
+    while read -r name revision; do
+        [[ -n "$name" && -n "$revision" ]] || continue
+        sudo snap remove --revision="$revision" "$name" 2>/dev/null || true
+    done <<< "$disabled"
+}
+
+# -----------------------------------------------------------------------------
+# DNF
+# -----------------------------------------------------------------------------
+
+dnf_update() {
+    sudo dnf upgrade -y
+}
+
+dnf_cleanup() {
+    sudo dnf autoremove -y
+    sudo dnf clean all
+}
+
+# -----------------------------------------------------------------------------
+# Zypper
+# -----------------------------------------------------------------------------
+
+zypper_update() {
+    sudo zypper refresh
+    sudo zypper update -y
+}
+
+zypper_cleanup() {
+    sudo zypper clean --all
+    sudo zypper purge-kernels
+}
+
+# -----------------------------------------------------------------------------
+# Homebrew
+# -----------------------------------------------------------------------------
+
+brew_update() {
+    brew update
+    brew upgrade
+}
+
+brew_cleanup() {
+    brew cleanup
+}
+
+# -----------------------------------------------------------------------------
+# Nix
+# -----------------------------------------------------------------------------
+
+nix_update() {
+    nix-env --upgrade
+}
+
+nix_cleanup() {
+    nix-collect-garbage -d
+}
+
+# -----------------------------------------------------------------------------
+# Zero Install
+# -----------------------------------------------------------------------------
+
+zeroinstall_update() {
+    0install update-all --clean --batch
+}
+
+zeroinstall_cleanup() {
+    0install store optimise 2>/dev/null || true
+}
+
+# -----------------------------------------------------------------------------
+# Spack
+# -----------------------------------------------------------------------------
+
+spack_update() {
+    spack repo update
+    spack install
+}
+
+spack_cleanup() {
+    spack clean --all
+}
+
+# -----------------------------------------------------------------------------
+# eget
+# -----------------------------------------------------------------------------
+
+eget_update() {
+    eget update --all -y
+}
+
+eget_cleanup() {
+    return 0
+}
+
 # -----------------------------------------------------------------------------
 # Firmware
 # -----------------------------------------------------------------------------
 
 firmware_refresh() {
-    sudo fwupdmgr refresh --force
+    sudo fwupdmgr refresh
 }
 
 firmware_update() {
@@ -202,9 +310,8 @@ ensure_sudo
 # APT must run first: it owns dpkg and APT locks.
 step_fn "📦 APT: refresh package lists" apt_update
 step_update "📦 APT" apt_check_updates apt_full_upgrade
-step_fn "🧹 APT: remove obsolete packages" apt_autoremove
 
-# Flatpak and Snap are independent of each other.
+# Independent package managers can run in parallel.
 CORE_SPECS=()
 
 if command -v flatpak >/dev/null 2>&1; then
@@ -215,17 +322,41 @@ if command -v snap >/dev/null 2>&1; then
     CORE_SPECS+=("📸 Snap|snap_update")
 fi
 
+if command -v dnf >/dev/null 2>&1; then
+    CORE_SPECS+=("📦 DNF|dnf_update")
+fi
+
+if command -v zypper >/dev/null 2>&1; then
+    CORE_SPECS+=("📦 Zypper|zypper_update")
+fi
+
+if command -v brew >/dev/null 2>&1; then
+    CORE_SPECS+=("🍺 Homebrew|brew_update")
+fi
+
+if command -v nix-env >/dev/null 2>&1; then
+    CORE_SPECS+=("❄️  Nix|nix_update")
+fi
+
+if command -v 0install >/dev/null 2>&1; then
+    CORE_SPECS+=("0️⃣  Zero Install|zeroinstall_update")
+fi
+
+if command -v spack >/dev/null 2>&1; then
+    CORE_SPECS+=("🔧 Spack|spack_update")
+fi
+
+if command -v eget >/dev/null 2>&1; then
+    CORE_SPECS+=("📥 eget|eget_update")
+fi
+
 if (( ${#CORE_SPECS[@]} > 0 )); then
     run_parallel "Package manager updates" 2 "${CORE_SPECS[@]}" || true
 else
-    info "No Flatpak or Snap installation found. Skipping."
+    info "No supported package managers found."
 fi
 
-# Clean up Flatpak runtimes after Flatpak updates.
-if command -v flatpak >/dev/null 2>&1; then
-    step_fn "🧹 Flatpak: remove unused runtimes" flatpak_cleanup || true
-fi
-
+# Discover every executable ~/.local/bin/update-* plugin.
 PLUGIN_SPECS=()
 
 for updater in "$HOME/.local/bin"/update-*; do
@@ -258,6 +389,56 @@ if (( ${#PLUGIN_SPECS[@]} > 0 )); then
         "${PLUGIN_SPECS[@]}" || true
 else
     info "No user updater plugins found in ~/.local/bin/update-*."
+fi
+
+# -----------------------------------------------------------------------------
+# Cleanup phase: run after plugins, because plugins may update packages
+# from these managers as well.
+# -----------------------------------------------------------------------------
+
+CLEANUP_SPECS=()
+
+if command -v dnf >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 DNF: autoremove and clean|dnf_cleanup")
+fi
+
+if command -v apt >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 APT: remove obsolete packages|apt_autoremove")
+fi
+
+if command -v flatpak >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Flatpak: remove unused runtimes|flatpak_cleanup")
+fi
+
+if command -v snap >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Snap: remove disabled revisions|snap_cleanup")
+fi
+
+if command -v brew >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Homebrew: cleanup|brew_cleanup")
+fi
+
+if command -v nix-collect-garbage >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Nix: collect garbage|nix_cleanup")
+fi
+
+if command -v 0install >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Zero Install: optimise store|zeroinstall_cleanup")
+fi
+
+if command -v spack >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Spack: clean|spack_cleanup")
+fi
+
+if command -v zypper >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Zypper: clean and purge kernels|zypper_cleanup")
+fi
+
+if (( ${#CLEANUP_SPECS[@]} > 0 )); then
+    run_parallel \
+        "Cleanup" \
+        2 \
+        "${CLEANUP_SPECS[@]}" || true
 fi
 
 # APT cache cleanup is safe after all APT-based plugins have finished.

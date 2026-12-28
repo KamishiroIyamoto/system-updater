@@ -15,9 +15,9 @@ A small, beautiful, and extensible system updater for Ubuntu and Debian‑based 
 - ✅ No log noise in the terminal unless a step fails
 - ✅ Automatic plugin discovery
 - ✅ Optional parallel plugin execution
-- ✅ Optional parallel Flatpak updates
 - ✅ Optional `apt-fast` support
 - ✅ Safe ordering: APT runs before APT-based plugins
+- ✅ Supports many package managers: APT, Flatpak, Snap, DNF, Zypper, Homebrew, Nix, Zero Install, Spack, eget
 - ✅ Optional autostart: run `u` on every boot via a systemd service
 
 ---
@@ -34,9 +34,7 @@ Once installed there, `u` picks them up automatically. No changes to `u` are nee
 
 - Ubuntu or a Debian-based distribution
 - `bash`, `curl`, `sudo`
-- `flatpak` - optional
-- `snap` - optional
-- `fwupdmgr` - optional
+- `flatpak`, `snap`, `dnf`, `zypper`, `brew`, `nix-env`, `0install`, `spack`, `eget`, `fwupdmgr` - optional; each is skipped automatically when not installed
 - `apt-fast` - optional
 - `systemd` - optional, for autostart
 
@@ -94,27 +92,42 @@ u --help
 
 `u` runs these phases in order:
 
-1. **APT**
-   - `apt update`
-   - `apt full-upgrade -y`
-   - `apt autoremove --purge -y`
+1. **APT** (serial; owns the dpkg and APT locks)
+   - `apt update` - retries up to 5 times on lock contention
+   - checks for upgrades; if any exist, runs `apt full-upgrade -y`
 
-2. **Flatpak and Snap**
-   - Flatpak and Snap updates run in parallel because they do not share package-manager locks.
+2. **Parallel package managers** (max 2 at a time)
+   - Flatpak
+   - Snap
+   - DNF (if installed)
+   - Zypper (if installed)
+   - Homebrew (if installed)
+   - Nix (if installed)
+   - Zero Install (if installed)
+   - Spack (if installed)
+   - eget (if installed)
 
-3. **Flatpak cleanup**
-   - `flatpak uninstall --unused -y`
-
-4. **Plugins**
+3. **Plugins** (parallel, bounded by `UPDATE_JOBS`)
    - Every executable file matching `~/.local/bin/update-*` is discovered automatically.
    - Plugins run in parallel, bounded by `UPDATE_JOBS`.
+
+4. **Cleanup** (parallel, max 2 at a time)
+   - APT: autoremove and purge
+   - Flatpak: unused runtimes
+   - Snap: disabled revisions
+   - DNF: autoremove and clean
+   - Zypper: clean and purge old kernels
+   - Homebrew: cleanup
+   - Nix: collect garbage
+   - Zero Install: optimize store
+   - Spack: clean
 
 5. **APT cache cleanup**
    - `apt autoclean -y`
 
-6. **Firmware**
+6. **Firmware** (optional)
    - `fwupdmgr refresh --force`
-   - `fwupdmgr update -y`
+   - `fwupdmgr update -y` - exit code `2` ("no updatable devices") is treated as success
 
 ---
 
@@ -123,11 +136,9 @@ u --help
 | Variable | Default | Purpose |
 |---|---|---|
 | `UPDATE_JOBS` | `3` | Number of plugin jobs run in parallel |
-| `UPDATE_SKIP_PLUGINS` | empty | Space-separated plugin names to skip |
+| `UPDATE_SKIP_PLUGINS` | empty | Space-separated plugin names or package prefixes to skip. `"rscode"` skips every `rscode-*` plugin. |
 | `UPDATE_USE_APT_FAST` | `0` | Use `apt-fast` when installed |
 | `UPDATE_APT_PIPELINE` | `0` | Enable APT HTTP pipelining options |
-| `UPDATE_FLATPAK_PARALLEL` | `0` | Update Flatpak refs in parallel |
-| `UPDATE_FLATPAK_JOBS` | `3` | Number of parallel Flatpak jobs |
 | `UPDATE_LOG_DIR` | `~/.local/state/system-update` | Log directory |
 
 ---
@@ -161,17 +172,11 @@ sudo systemctl disable system-updater.service
 - **APT HTTP pipelining** - `Acquire::http::Pipeline-Depth=5`.
 - **Local mirror** - usually the biggest win. Edit `/etc/apt/sources.list` or `/etc/apt/sources.list.d/`.
 
-### Flatpak
+### Package managers
 
-`flatpak update` downloads refs sequentially by default. Enable parallel mode with:
-
-```bash
-UPDATE_FLATPAK_PARALLEL=1 UPDATE_FLATPAK_JOBS=4 u
-```
-
-### Snap
-
-`snap refresh` already uses snapd’s internal refresh logic.
+Flatpak, Snap, DNF, Zypper, Homebrew, Nix, Zero Install, Spack and eget are
+independent of each other. `u` runs them in parallel with a small job limit,
+so updates from one manager never wait for another.
 
 ### Plugins
 
@@ -180,8 +185,6 @@ Plugins run in parallel with a bounded job count:
 ```bash
 UPDATE_JOBS=4 u
 ```
-
-Avoid writing plugins that all touch the same package-manager lock at the same time.
 
 ---
 
@@ -193,7 +196,7 @@ Avoid writing plugins that all touch the same package-manager lock at the same t
 ~/.local/state/system-update/<script>-<timestamp>.log
 ```
 
-Parallel plugin jobs create per-job logs:
+Parallel jobs create per-job logs:
 
 ```text
 ~/.local/state/system-update/u-job-<pid>-<index>.log
@@ -207,21 +210,6 @@ Clean old logs:
 ```bash
 find ~/.local/state/system-update -type f -mtime +30 -delete
 ```
-
----
-
-## Extending the updater
-
-See `docs/EXTENDING.md`.
-
-Short version:
-
-1. Create `~/.local/bin/update-myapp`.
-2. Make it executable.
-3. Source `~/.local/lib/update-ui.sh`.
-4. Use `header`, `step_fn`, and `footer`.
-
-`u` discovers it automatically.
 
 ---
 

@@ -169,7 +169,7 @@ _spin_stop_search() {
             printf '✅ %s: no updates\n' "$message"
             ;;
         found)
-            printf '✔️ %s — %s\n' "$message" "$info"
+            printf '✔️ %s - %s\n' "$message" "$info"
             ;;
         fail)
             UI_HAD_FAILURE=1
@@ -284,7 +284,7 @@ step_fn() {
 
         if [[ -n "$report" ]]; then
             _spin_kill
-            printf '✅ %s — %s\n' "$message" "$report"
+            printf '✅ %s - %s\n' "$message" "$report"
         else
             _spin_stop ok
         fi
@@ -348,93 +348,180 @@ run_parallel() {
 
     local -a labels=()
     local -a commands=()
-    local -a job_logs=()
-    local -a job_reports=()
-    local -a statuses=()
-    local -a pids=()
-
     local spec label command index=0
 
     for spec in "$@"; do
         label="${spec%%|*}"
         command="${spec#*|}"
-
         labels+=("$label")
         commands+=("$command")
-        job_logs+=("$LOG_DIR/${UI_NAME}-job-$$-${index}.log")
-        job_reports+=("$LOG_DIR/${UI_NAME}-job-report-$$-${index}.txt")
-
         index=$(( index + 1 ))
     done
 
     local total="${#labels[@]}"
-
     if (( total == 0 )); then
         return 0
     fi
 
     log "=== $title (parallel, max ${max_jobs}) ==="
 
-    _spin_start "$title"
+    local state_dir
+    state_dir="$(mktemp -d)"
 
-    local start=0
-    while (( start < total )); do
-        pids=()
+    local -a job_state=()
+    local -a pids=()
+    local -a report_files=()
+    local -a log_files=()
+    local -a state_files=()
+    local -a report_cache=()
 
-        for (( i = start; i < start + max_jobs && i < total; i++ )); do
-            : > "${job_reports[$i]}"
+    for (( i=0; i<total; i++ )); do
+        job_state[$i]="pending"
+        pids[$i]=""
+        report_files[$i]="$LOG_DIR/${UI_NAME}-job-report-$$-${i}.txt"
+        log_files[$i]="$LOG_DIR/${UI_NAME}-job-$$-${i}.log"
+        state_files[$i]="$state_dir/state-${i}"
+        : > "${report_files[$i]}"
+        report_cache[$i]=""
+    done
 
-            (
-                export UI_UPDATE_REPORT="${job_reports[$i]}"
-                eval "${commands[$i]}"
-            ) >> "${job_logs[$i]}" 2>&1 &
-            pids[i]=$!
-        done
+    local next_job=0
+    local active_count=0
 
-        for (( i = start; i < start + max_jobs && i < total; i++ )); do
-            if wait "${pids[i]}"; then
-                statuses[i]=0
+    _launch_job() {
+        local i="$1"
+        job_state[$i]="running"
+        (
+            export UI_UPDATE_REPORT="${report_files[$i]}"
+            if eval "${commands[$i]}" > "${log_files[$i]}" 2>&1; then
+                printf 'done\n' > "${state_files[$i]}"
             else
-                statuses[i]=1
+                printf 'failed\n' > "${state_files[$i]}"
+            fi
+        ) &
+        pids[$i]=$!
+        active_count=$(( active_count + 1 ))
+    }
+
+    local use_live_ui=0
+    if [[ -t 1 ]]; then
+        use_live_ui=1
+    fi
+
+    if (( use_live_ui == 1 )); then
+        printf '%s\n' "$title"
+        for (( i=0; i<total; i++ )); do
+            printf '\n'
+        done
+    fi
+
+    while (( next_job < total && active_count < max_jobs )); do
+        _launch_job "$next_job"
+        next_job=$(( next_job + 1 ))
+    done
+
+    local frame=0
+    while (( active_count > 0 )); do
+        for (( i=0; i<total; i++ )); do
+            [[ "${job_state[$i]}" != "running" ]] && continue
+
+            local pid="${pids[$i]:-}"
+            [[ -z "$pid" ]] && continue
+
+            local s=""
+            IFS= read -r s < "${state_files[$i]}" 2>/dev/null || s=""
+
+            if [[ -z "$s" ]]; then
+                if [[ -f "/proc/$pid/stat" ]]; then
+                    local stat_content=""
+                    IFS= read -r stat_content < "/proc/$pid/stat" 2>/dev/null || true
+
+                    if [[ -n "$stat_content" ]]; then
+                        local rest="${stat_content##*) }"
+                        local proc_state="${rest%% *}"
+                        if [[ "$proc_state" == "Z" ]]; then
+                            s="failed"
+                        fi
+                    fi
+                elif ! kill -0 "$pid" 2>/dev/null; then
+                    s="failed"
+                fi
+            fi
+
+            if [[ -n "$s" ]]; then
+                wait "$pid" 2>/dev/null || true
+                pids[$i]=""
+                active_count=$(( active_count - 1 ))
+                job_state[$i]="$s"
+
+                if [[ "$s" == "done" ]]; then
+                    report_cache[$i]="$(_read_report "${report_files[$i]}")"
+                fi
+
+                if (( next_job < total )); then
+                    _launch_job "$next_job"
+                    next_job=$(( next_job + 1 ))
+                fi
             fi
         done
 
-        start=$(( start + max_jobs ))
+        if (( use_live_ui == 1 )); then
+            printf '\033[%dA' "$total"
+            for (( i=0; i<total; i++ )); do
+                local line
+                case "${job_state[$i]}" in
+                    pending)
+                        line="   ${DIM}⏸️  ${labels[$i]}${NC}"
+                        ;;
+                    running)
+                        line="   ${SPIN[$frame]} ${labels[$i]}"
+                        ;;
+                    done)
+                        local report="${report_cache[$i]:-}"
+                        if [[ -n "$report" ]]; then
+                            line="   ✅ ${labels[$i]} - ${report}"
+                        else
+                            line="   ✅ ${labels[$i]}"
+                        fi
+                        ;;
+                    failed)
+                        line="   ❌ ${labels[$i]}  📄 ${DIM}${log_files[$i]}${NC}"
+                        ;;
+                esac
+                printf '\033[K%s\n' "$line"
+            done
+            frame=$(( (frame + 1) % 10 ))
+        fi
+
+        sleep 0.08
     done
 
     local overall=0
-    for (( i = 0; i < total; i++ )); do
-        if (( statuses[i] != 0 )); then
+    for (( i=0; i<total; i++ )); do
+        if [[ "${job_state[$i]}" == "failed" ]]; then
             overall=1
+            UI_HAD_FAILURE=1
             break
         fi
     done
 
-    if (( overall != 0 )); then
-        UI_HAD_FAILURE=1
+    if (( use_live_ui == 0 )); then
+        printf '%s\n' "$title"
+        for (( i=0; i<total; i++ )); do
+            if [[ "${job_state[$i]}" == "failed" ]]; then
+                printf '   ❌ %s  📄 %s%s%s\n' "${labels[$i]}" "$DIM" "${log_files[$i]}" "$NC"
+            else
+                local report="${report_cache[$i]:-}"
+                if [[ -n "$report" ]]; then
+                    printf '   ✅ %s - %s\n' "${labels[$i]}" "$report"
+                else
+                    printf '   ✅ %s\n' "${labels[$i]}"
+                fi
+            fi
+        done
     fi
 
-    _spin_clear
-    printf '%s\n' "$title"
-
-    for (( i = 0; i < total; i++ )); do
-        if (( statuses[i] == 0 )); then
-            local report=""
-            report="$(_read_report "${job_reports[$i]}")"
-
-            if [[ -n "$report" ]]; then
-                printf '   ✅ %s — %s\n' "${labels[$i]}" "$report"
-            else
-                printf '   ✅ %s\n' "${labels[$i]}"
-            fi
-        else
-            printf '   ❌ %s  📄 %s%s%s\n' \
-                "${labels[$i]}" "$DIM" "${job_logs[$i]}" "$NC"
-        fi
-
-        rm -f "${job_reports[$i]}"
-    done
-
+    rm -rf "$state_dir"
     return "$overall"
 }
 
