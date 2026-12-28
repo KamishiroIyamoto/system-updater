@@ -376,13 +376,13 @@ run_parallel() {
     local -a report_cache=()
 
     for (( i=0; i<total; i++ )); do
-        job_state[$i]="pending"
-        pids[$i]=""
-        report_files[$i]="$LOG_DIR/${UI_NAME}-job-report-$$-${i}.txt"
-        log_files[$i]="$LOG_DIR/${UI_NAME}-job-$$-${i}.log"
-        state_files[$i]="$state_dir/state-${i}"
-        : > "${report_files[$i]}"
-        report_cache[$i]=""
+        job_state[i]="pending"
+        pids[i]=""
+        report_files[i]="$LOG_DIR/${UI_NAME}-job-report-$$-${i}.txt"
+        log_files[i]="$LOG_DIR/${UI_NAME}-job-$$-${i}.log"
+        state_files[i]="$state_dir/state-${i}"
+        : > "${report_files[i]}"
+        report_cache[i]=""
     done
 
     local next_job=0
@@ -390,16 +390,16 @@ run_parallel() {
 
     _launch_job() {
         local i="$1"
-        job_state[$i]="running"
+        job_state[i]="running"
         (
-            export UI_UPDATE_REPORT="${report_files[$i]}"
-            if eval "${commands[$i]}" > "${log_files[$i]}" 2>&1; then
-                printf 'done\n' > "${state_files[$i]}"
+            export UI_UPDATE_REPORT="${report_files[i]}"
+            if eval "${commands[i]}" > "${log_files[i]}" 2>&1; then
+                printf 'done\n' > "${state_files[i]}"
             else
-                printf 'failed\n' > "${state_files[$i]}"
+                printf 'failed\n' > "${state_files[i]}"
             fi
         ) &
-        pids[$i]=$!
+        pids[i]=$!
         active_count=$(( active_count + 1 ))
     }
 
@@ -423,13 +423,13 @@ run_parallel() {
     local frame=0
     while (( active_count > 0 )); do
         for (( i=0; i<total; i++ )); do
-            [[ "${job_state[$i]}" != "running" ]] && continue
+            [[ "${job_state[i]}" != "running" ]] && continue
 
-            local pid="${pids[$i]:-}"
+            local pid="${pids[i]:-}"
             [[ -z "$pid" ]] && continue
 
             local s=""
-            IFS= read -r s < "${state_files[$i]}" 2>/dev/null || s=""
+            IFS= read -r s < "${state_files[i]}" 2>/dev/null || s=""
 
             if [[ -z "$s" ]]; then
                 if [[ -f "/proc/$pid/stat" ]]; then
@@ -450,12 +450,12 @@ run_parallel() {
 
             if [[ -n "$s" ]]; then
                 wait "$pid" 2>/dev/null || true
-                pids[$i]=""
+                pids[i]=""
                 active_count=$(( active_count - 1 ))
-                job_state[$i]="$s"
+                job_state[i]="$s"
 
                 if [[ "$s" == "done" ]]; then
-                    report_cache[$i]="$(_read_report "${report_files[$i]}")"
+                    report_cache[i]="$(_read_report "${report_files[i]}")"
                 fi
 
                 if (( next_job < total )); then
@@ -469,23 +469,23 @@ run_parallel() {
             printf '\033[%dA' "$total"
             for (( i=0; i<total; i++ )); do
                 local line
-                case "${job_state[$i]}" in
+                case "${job_state[i]}" in
                     pending)
-                        line="   ${DIM}⏸️  ${labels[$i]}${NC}"
+                        line="   ${DIM}⏸️  ${labels[i]}${NC}"
                         ;;
                     running)
-                        line="   ${SPIN[$frame]} ${labels[$i]}"
+                        line="   ${SPIN[$frame]} ${labels[i]}"
                         ;;
                     done)
-                        local report="${report_cache[$i]:-}"
+                        local report="${report_cache[i]:-}"
                         if [[ -n "$report" ]]; then
-                            line="   ✅ ${labels[$i]} - ${report}"
+                            line="   ✅ ${labels[i]} - ${report}"
                         else
-                            line="   ✅ ${labels[$i]}"
+                            line="   ✅ ${labels[i]}"
                         fi
                         ;;
                     failed)
-                        line="   ❌ ${labels[$i]}  📄 ${DIM}${log_files[$i]}${NC}"
+                        line="   ❌ ${labels[i]}  📄 ${DIM}${log_files[i]}${NC}"
                         ;;
                 esac
                 printf '\033[K%s\n' "$line"
@@ -498,7 +498,7 @@ run_parallel() {
 
     local overall=0
     for (( i=0; i<total; i++ )); do
-        if [[ "${job_state[$i]}" == "failed" ]]; then
+        if [[ "${job_state[i]}" == "failed" ]]; then
             overall=1
             UI_HAD_FAILURE=1
             break
@@ -508,14 +508,14 @@ run_parallel() {
     if (( use_live_ui == 0 )); then
         printf '%s\n' "$title"
         for (( i=0; i<total; i++ )); do
-            if [[ "${job_state[$i]}" == "failed" ]]; then
-                printf '   ❌ %s  📄 %s%s%s\n' "${labels[$i]}" "$DIM" "${log_files[$i]}" "$NC"
+            if [[ "${job_state[i]}" == "failed" ]]; then
+                printf '   ❌ %s  📄 %s%s%s\n' "${labels[i]}" "$DIM" "${log_files[i]}" "$NC"
             else
-                local report="${report_cache[$i]:-}"
+                local report="${report_cache[i]:-}"
                 if [[ -n "$report" ]]; then
-                    printf '   ✅ %s - %s\n' "${labels[$i]}" "$report"
+                    printf '   ✅ %s - %s\n' "${labels[i]}" "$report"
                 else
-                    printf '   ✅ %s\n' "${labels[$i]}"
+                    printf '   ✅ %s\n' "${labels[i]}"
                 fi
             fi
         done
