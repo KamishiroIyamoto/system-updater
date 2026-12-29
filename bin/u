@@ -16,13 +16,13 @@ Updates:
   - APT packages
   - Flatpak applications
   - Snap packages
-  - DNF / Zypper packages (if installed)
-  - Homebrew formulae and casks (if installed)
-  - Nix packages (if installed)
-  - Zero Install applications (if installed)
-  - Spack packages (if installed)
-  - eget-managed binaries (if installed)
-  - firmware metadata and firmware, when fwupdmgr is available
+  - DNF / Zypper packages
+  - Homebrew formulae and casks
+  - Nix packages
+  - Zero Install applications
+  - Spack packages
+  - eget-managed binaries
+  - firmware metadata and firmware
   - every executable plugin in ~/.local/bin/update-*
 
 Environment:

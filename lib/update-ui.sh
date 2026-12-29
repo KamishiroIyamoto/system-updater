@@ -382,6 +382,8 @@ run_parallel() {
         log_files[i]="$LOG_DIR/${UI_NAME}-job-$$-${i}.log"
         state_files[i]="$state_dir/state-${i}"
         : > "${report_files[i]}"
+        : > "${log_files[i]}"
+        : > "${state_files[i]}"
         report_cache[i]=""
     done
 

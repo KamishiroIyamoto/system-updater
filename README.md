@@ -99,13 +99,13 @@ u --help
 2. **Parallel package managers** (max 2 at a time)
    - Flatpak
    - Snap
-   - DNF (if installed)
-   - Zypper (if installed)
-   - Homebrew (if installed)
-   - Nix (if installed)
-   - Zero Install (if installed)
-   - Spack (if installed)
-   - eget (if installed)
+   - DNF
+   - Zypper
+   - Homebrew
+   - Nix
+   - Zero Install
+   - Spack
+   - eget
 
 3. **Plugins** (parallel, bounded by `UPDATE_JOBS`)
    - Every executable file matching `~/.local/bin/update-*` is discovered automatically.
@@ -170,7 +170,6 @@ sudo systemctl disable system-updater.service
 
 - **apt-fast** - parallel downloads via multiple connections.
 - **APT HTTP pipelining** - `Acquire::http::Pipeline-Depth=5`.
-- **Local mirror** - usually the biggest win. Edit `/etc/apt/sources.list` or `/etc/apt/sources.list.d/`.
 
 ### Package managers
 
