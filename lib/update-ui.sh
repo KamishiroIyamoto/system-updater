@@ -200,9 +200,7 @@ _cleanup() {
     fi
 
     if (( UI_HAD_FAILURE == 0 )); then
-        rm -f "$LOG_FILE" || true
-        rm -f "$LOG_DIR/${UI_NAME}-job-$$-"*.log || true
-        rm -f "$LOG_DIR/${UI_NAME}-job-report-$$-"*.txt || true
+        rm -f "$LOG_DIR"/* || true
     else
         printf '\n📄 Log: %s%s%s\n' "$DIM" "$LOG_FILE" "$NC"
     fi

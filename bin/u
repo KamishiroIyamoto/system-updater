@@ -26,7 +26,7 @@ Updates:
   - every executable plugin in ~/.local/bin/update-*
 
 Environment:
-  UPDATE_JOBS=3                 Number of plugin jobs run in parallel.
+  UPDATE_JOBS=3                 Number of jobs run in parallel.
   UPDATE_SKIP_PLUGINS="a b"     Plugin names or packages to skip.
                                 "rscode" skips every rscode-* plugin.
   UPDATE_USE_APT_FAST=1         Use apt-fast instead of apt when installed.
@@ -365,7 +365,10 @@ if command -v eget >/dev/null 2>&1; then
 fi
 
 if (( ${#CORE_SPECS[@]} > 0 )); then
-    run_parallel "Package manager updates" 2 "${CORE_SPECS[@]}" || true
+    run_parallel \
+        "Package manager updates" \
+        "${UPDATE_JOBS:-2}" \
+        "${CORE_SPECS[@]}" || true
 else
     info "No supported package managers found."
 fi
@@ -451,7 +454,7 @@ fi
 if (( ${#CLEANUP_SPECS[@]} > 0 )); then
     run_parallel \
         "Cleanup" \
-        2 \
+        "${UPDATE_JOBS:-2}" \
         "${CLEANUP_SPECS[@]}" || true
 fi
 

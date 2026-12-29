@@ -96,7 +96,7 @@ u --help
    - `apt update` - retries up to 5 times on lock contention
    - checks for upgrades; if any exist, runs `apt full-upgrade -y`
 
-2. **Parallel package managers** (max 2 at a time)
+2. **Parallel package managers** (parallel, bounded by `UPDATE_JOBS`)
    - Flatpak
    - Snap
    - DNF
@@ -111,7 +111,7 @@ u --help
    - Every executable file matching `~/.local/bin/update-*` is discovered automatically.
    - Plugins run in parallel, bounded by `UPDATE_JOBS`.
 
-4. **Cleanup** (parallel, max 2 at a time)
+4. **Cleanup** (parallel, bounded by `UPDATE_JOBS`)
    - APT: autoremove and purge
    - Flatpak: unused runtimes
    - Snap: disabled revisions
