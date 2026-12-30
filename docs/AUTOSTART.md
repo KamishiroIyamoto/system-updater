@@ -43,15 +43,16 @@ WantedBy=multi-user.target
 
 | Setting | Reason |
 |---|---|
-| runs as `root` | `u` uses `apt` and `flatpak`, which require root |
+| runs as `root` | system package managers (`apt`, `dnf`, `zypper`, `flatpak`, `snap`, etc.) require root |
 | `Environment=HOME=/home/<user>` | plugins look up `~/.opencode`, `~/.local`, `~/.config`; without this they would search under `/root` |
 | `Type=oneshot` | the update runs once and exits |
 | `After=network-online.target` | the update needs working network access |
-| `TimeoutStartSec=1800` | APT + Flatpak + plugins can take a while |
+| `TimeoutStartSec=1800` | package manager updates + plugins can take a while |
 | `WantedBy=multi-user.target` | the service starts in the normal multi-user boot |
 
 The service does **not** use a user systemd instance, because a user
-instance cannot run `apt` without additional `sudoers` configuration.
+instance cannot run system package managers without additional `sudoers`
+configuration.
 
 ---
 

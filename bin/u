@@ -12,11 +12,11 @@ system-updater - u
 Usage:
   u
 
-Updates:
+Updates (each manager is used only when installed):
   - APT packages
+  - DNF / Zypper packages
   - Flatpak applications
   - Snap packages
-  - DNF / Zypper packages
   - Homebrew formulae and casks
   - Nix packages
   - Zero Install applications
@@ -69,18 +69,34 @@ fi
 
 APT_OPTS+=(-o DPkg::Lock::Timeout=60)
 
-apt_update() {
+apt_run() {
+    as_root env LC_ALL=C DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+        "$APT_CMD" "${APT_OPTS[@]}" "$@"
+}
+
+apt_refresh() {
     local max_attempts=5
     local delay=5
-
     local attempt=1
+    local output=""
+    local status=0
+
     while (( attempt <= max_attempts )); do
-        if sudo "$APT_CMD" "${APT_OPTS[@]}" update; then
+        output=""
+        status=0
+        output="$(apt_run update 2>&1)" || status=$?
+        printf '%s\n' "$output"
+
+        if (( status == 0 )); then
             return 0
         fi
 
+        if [[ "$output" != *lock* && "$output" != *Lock* ]]; then
+            return "$status"
+        fi
+
         if (( attempt < max_attempts )); then
-            echo "⏳ apt update: lock is busy, retrying in ${delay}s (attempt ${attempt}/${max_attempts})..."
+            echo "⏳ apt update: package lock is busy, retrying in ${delay}s (attempt ${attempt}/${max_attempts})..."
             sleep "$delay"
         fi
 
@@ -91,32 +107,33 @@ apt_update() {
     return 1
 }
 
-apt_check_updates() {
+apt_update() {
     local list count names
 
-    list="$(apt list --upgradable 2>/dev/null | grep -v '^Listing' | grep -v '^$' || true)"
+    apt_refresh || return 1
+
+    list="$(LC_ALL=C apt list --upgradable 2>/dev/null | grep -v '^Listing' | grep -v '^$' || true)"
     [[ -z "$list" ]] && return 0
 
-    count="$(echo "$list" | wc -l)"
-    names="$(echo "$list" | awk -F/ '{print $1}' | head -5 | paste -sd, -)"
+    count="$(printf '%s\n' "$list" | wc -l)"
+    names="$(printf '%s\n' "$list" | awk -F/ '{print $1}' | head -5 | paste -sd, -)"
 
     if (( count > 5 )); then
-        echo "$count updates: $names, ..."
+        report_updates "$count updates: $names, ..."
     else
-        echo "$count updates: $names"
+        report_updates "$count updates: $names"
     fi
+
+    apt_run full-upgrade -y
 }
 
-apt_full_upgrade() {
-    sudo "$APT_CMD" "${APT_OPTS[@]}" full-upgrade -y
-}
+apt_cleanup() {
+    local status=0
 
-apt_autoremove() {
-    sudo "$APT_CMD" "${APT_OPTS[@]}" autoremove --purge -y
-}
+    apt_run autoremove --purge -y || status=$?
+    apt_run autoclean -y || status=$?
 
-apt_autoclean() {
-    sudo "$APT_CMD" "${APT_OPTS[@]}" autoclean -y
+    return "$status"
 }
 
 # -----------------------------------------------------------------------------
@@ -142,11 +159,19 @@ flatpak_update() {
         report_updates "$count updates: $names"
     fi
 
-    flatpak update -y || sudo flatpak update -y
+    if (( EUID == 0 )); then
+        flatpak update -y
+    else
+        flatpak update -y || as_root flatpak update -y
+    fi
 }
 
 flatpak_cleanup() {
-    flatpak uninstall --unused -y || sudo flatpak uninstall --unused -y
+    if (( EUID == 0 )); then
+        flatpak uninstall --unused -y
+    else
+        flatpak uninstall --unused -y || as_root flatpak uninstall --unused -y
+    fi
 }
 
 # -----------------------------------------------------------------------------
@@ -172,7 +197,7 @@ snap_update() {
         report_updates "$count updates: $names"
     fi
 
-    sudo snap refresh
+    as_root snap refresh
 }
 
 snap_cleanup() {
@@ -185,7 +210,7 @@ snap_cleanup() {
 
     while read -r name revision; do
         [[ -n "$name" && -n "$revision" ]] || continue
-        sudo snap remove --revision="$revision" "$name" 2>/dev/null || true
+        as_root snap remove --revision="$revision" "$name" 2>/dev/null || true
     done <<< "$disabled"
 }
 
@@ -194,12 +219,16 @@ snap_cleanup() {
 # -----------------------------------------------------------------------------
 
 dnf_update() {
-    sudo dnf upgrade -y
+    as_root dnf upgrade --refresh -y
 }
 
 dnf_cleanup() {
-    sudo dnf autoremove -y
-    sudo dnf clean all
+    local status=0
+
+    as_root dnf autoremove -y || status=$?
+    as_root dnf clean all || status=$?
+
+    return "$status"
 }
 
 # -----------------------------------------------------------------------------
@@ -207,13 +236,17 @@ dnf_cleanup() {
 # -----------------------------------------------------------------------------
 
 zypper_update() {
-    sudo zypper refresh
-    sudo zypper update -y
+    as_root zypper --non-interactive refresh &&
+        as_root zypper --non-interactive update -y
 }
 
 zypper_cleanup() {
-    sudo zypper clean --all
-    sudo zypper purge-kernels
+    local status=0
+
+    as_root zypper --non-interactive clean --all || status=$?
+    as_root zypper --non-interactive purge-kernels || status=$?
+
+    return "$status"
 }
 
 # -----------------------------------------------------------------------------
@@ -221,8 +254,7 @@ zypper_cleanup() {
 # -----------------------------------------------------------------------------
 
 brew_update() {
-    brew update
-    brew upgrade
+    brew update && HOMEBREW_NO_AUTO_UPDATE=1 brew upgrade
 }
 
 brew_cleanup() {
@@ -234,6 +266,10 @@ brew_cleanup() {
 # -----------------------------------------------------------------------------
 
 nix_update() {
+    if command -v nix-channel >/dev/null 2>&1; then
+        nix-channel --update || return 1
+    fi
+
     nix-env --upgrade
 }
 
@@ -258,8 +294,7 @@ zeroinstall_cleanup() {
 # -----------------------------------------------------------------------------
 
 spack_update() {
-    spack repo update
-    spack install
+    spack repo update && spack install
 }
 
 spack_cleanup() {
@@ -286,23 +321,23 @@ firmware_refresh() {
     local status=0
     local output=""
 
-    output="$(sudo fwupdmgr refresh 2>&1)" || status=$?
+    output="$(as_root env LC_ALL=C fwupdmgr refresh 2>&1)" || status=$?
     printf '%s\n' "$output"
 
     if (( status == 0 )); then
         return 0
     fi
 
-    if [[ "$output" == *"up to date"* ]]; then
+    if [[ "$output" == *"up to date"* || "$output" == *"Up to date"* ]]; then
         return 0
     fi
 
     return "$status"
 }
 
-firmware_update() {
+firmware_apply() {
     local status=0
-    sudo fwupdmgr update -y || status=$?
+    as_root env LC_ALL=C fwupdmgr update -y || status=$?
 
     if (( status != 0 && status != 2 )); then
         return "$status"
@@ -311,29 +346,39 @@ firmware_update() {
     return 0
 }
 
+firmware_update() {
+    local status=0
+    local apply_status=0
+
+    firmware_refresh || status=$?
+    firmware_apply || apply_status=$?
+
+    if (( apply_status != 0 && status == 0 )); then
+        status=$apply_status
+    fi
+
+    return "$status"
+}
+
 # -----------------------------------------------------------------------------
 # Main
 # -----------------------------------------------------------------------------
 
 START_TIME="$(date +%s)"
 
+UPDATE_JOBS="${UPDATE_JOBS:-3}"
+if [[ ! "$UPDATE_JOBS" =~ ^[0-9]+$ ]] || (( UPDATE_JOBS < 1 )); then
+    UPDATE_JOBS=3
+fi
+
 header "System update"
 
 ensure_sudo
 
-# APT must run first: it owns dpkg and APT locks.
-step_fn "📦 APT: refresh package lists" apt_update
-step_update "📦 APT" apt_check_updates apt_full_upgrade
-
-# Independent package managers can run in parallel.
 CORE_SPECS=()
 
-if command -v flatpak >/dev/null 2>&1; then
-    CORE_SPECS+=("🗃️ Flatpak|flatpak_update")
-fi
-
-if command -v snap >/dev/null 2>&1; then
-    CORE_SPECS+=("📸 Snap|snap_update")
+if command -v "$APT_CMD" >/dev/null 2>&1; then
+    CORE_SPECS+=("📦 APT|apt_update")
 fi
 
 if command -v dnf >/dev/null 2>&1; then
@@ -342,6 +387,14 @@ fi
 
 if command -v zypper >/dev/null 2>&1; then
     CORE_SPECS+=("📦 Zypper|zypper_update")
+fi
+
+if command -v flatpak >/dev/null 2>&1; then
+    CORE_SPECS+=("🗃️ Flatpak|flatpak_update")
+fi
+
+if command -v snap >/dev/null 2>&1; then
+    CORE_SPECS+=("📸 Snap|snap_update")
 fi
 
 if command -v brew >/dev/null 2>&1; then
@@ -364,17 +417,22 @@ if command -v eget >/dev/null 2>&1; then
     CORE_SPECS+=("📥 eget|eget_update")
 fi
 
+if command -v fwupdmgr >/dev/null 2>&1; then
+    CORE_SPECS+=("⚙️  Firmware|firmware_update")
+fi
+
 if (( ${#CORE_SPECS[@]} > 0 )); then
     run_parallel \
         "Package manager updates" \
-        "${UPDATE_JOBS:-2}" \
+        "$UPDATE_JOBS" \
         "${CORE_SPECS[@]}" || true
 else
     info "No supported package managers found."
 fi
 
-# Discover every executable ~/.local/bin/update-* plugin.
 PLUGIN_SPECS=()
+skip_tokens=()
+read -r -a skip_tokens <<< "${UPDATE_SKIP_PLUGINS:-}" || true
 
 for updater in "$HOME/.local/bin"/update-*; do
     [[ -x "$updater" ]] || continue
@@ -383,7 +441,7 @@ for updater in "$HOME/.local/bin"/update-*; do
     plugin_name="${plugin_name#update-}"
 
     skip=0
-    for skip_token in ${UPDATE_SKIP_PLUGINS:-}; do
+    for skip_token in "${skip_tokens[@]}"; do
         case "$plugin_name" in
             "$skip_token"|"$skip_token"-*)
                 skip=1
@@ -402,7 +460,7 @@ done
 if (( ${#PLUGIN_SPECS[@]} > 0 )); then
     run_parallel \
         "Application updates" \
-        "${UPDATE_JOBS:-3}" \
+        "$UPDATE_JOBS" \
         "${PLUGIN_SPECS[@]}" || true
 else
     info "No user updater plugins found in ~/.local/bin/update-*."
@@ -415,12 +473,16 @@ fi
 
 CLEANUP_SPECS=()
 
+if command -v "$APT_CMD" >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 APT: autoremove and clean cache|apt_cleanup")
+fi
+
 if command -v dnf >/dev/null 2>&1; then
     CLEANUP_SPECS+=("🧹 DNF: autoremove and clean|dnf_cleanup")
 fi
 
-if command -v apt >/dev/null 2>&1; then
-    CLEANUP_SPECS+=("🧹 APT: remove obsolete packages|apt_autoremove")
+if command -v zypper >/dev/null 2>&1; then
+    CLEANUP_SPECS+=("🧹 Zypper: clean and purge kernels|zypper_cleanup")
 fi
 
 if command -v flatpak >/dev/null 2>&1; then
@@ -447,26 +509,11 @@ if command -v spack >/dev/null 2>&1; then
     CLEANUP_SPECS+=("🧹 Spack: clean|spack_cleanup")
 fi
 
-if command -v zypper >/dev/null 2>&1; then
-    CLEANUP_SPECS+=("🧹 Zypper: clean and purge kernels|zypper_cleanup")
-fi
-
 if (( ${#CLEANUP_SPECS[@]} > 0 )); then
     run_parallel \
         "Cleanup" \
-        "${UPDATE_JOBS:-2}" \
+        "$UPDATE_JOBS" \
         "${CLEANUP_SPECS[@]}" || true
-fi
-
-# APT cache cleanup is safe after all APT-based plugins have finished.
-step_fn "🧹 APT: clean package cache" apt_autoclean || true
-
-# Firmware is optional.
-if command -v fwupdmgr >/dev/null 2>&1; then
-    step_fn "⚙️  Firmware: refresh metadata" firmware_refresh || true
-    step_fn "⚙️  Firmware: apply updates" firmware_update || true
-else
-    info "fwupdmgr not installed. Skipping firmware updates."
 fi
 
 footer $(( $(date +%s) - START_TIME ))

@@ -26,12 +26,9 @@ git clone https://github.com/KamishiroIyamoto/system-updater.git
 cd system-updater
 ```
 
-Install ShellCheck:
-
-```bash
-sudo apt update
-sudo apt install shellcheck
-```
+Install ShellCheck using your distribution's package manager
+(for example, `sudo apt install shellcheck`, `sudo dnf install ShellCheck`,
+or `sudo pacman -S shellcheck`).
 
 Run the linter:
 
@@ -79,7 +76,7 @@ Use:
 Before opening a pull request:
 
 - run ShellCheck
-- test `u` on Ubuntu
+- test `u` on your Linux distribution (for example Debian, Fedora, or Arch)
 - update `README.md` if behavior changes
 
 ---

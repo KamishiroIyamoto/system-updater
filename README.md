@@ -5,7 +5,7 @@
 [![ShellCheck](https://img.shields.io/github/actions/workflow/status/KamishiroIyamoto/system-updater/shellcheck.yml?label=ShellCheck&logo=github&logoColor=white)](https://github.com/KamishiroIyamoto/system-updater/actions/workflows/shellcheck.yml)
 [![License](https://img.shields.io/github/license/KamishiroIyamoto/system-updater?logo=github&logoColor=white&color=blue&label=License)](https://github.com/KamishiroIyamoto/system-updater/blob/main/LICENSE)
 
-A small, beautiful, and extensible system updater for Ubuntu and Debian‑based distributions.
+A small, beautiful, and extensible system updater for Linux distributions.
 
 ---
 
@@ -14,10 +14,10 @@ A small, beautiful, and extensible system updater for Ubuntu and Debian‑based 
 - ✅ One command for the whole system
 - ✅ No log noise in the terminal unless a step fails
 - ✅ Automatic plugin discovery
-- ✅ Optional parallel plugin execution
+- ✅ Parallel package-manager, plugin, and cleanup execution
 - ✅ Optional `apt-fast` support
-- ✅ Safe ordering: APT runs before APT-based plugins
-- ✅ Supports many package managers: APT, Flatpak, Snap, DNF, Zypper, Homebrew, Nix, Zero Install, Spack, eget
+- ✅ Safe ordering: package updates run before plugins and cleanup
+- ✅ Supports many package managers: APT, DNF, Zypper, Flatpak, Snap, Homebrew, Nix, Zero Install, Spack, eget
 - ✅ Optional autostart: run `u` on every boot via a systemd service
 
 ---
@@ -32,9 +32,9 @@ Once installed there, `u` picks them up automatically. No changes to `u` are nee
 
 ## Requirements
 
-- Ubuntu or a Debian-based distribution
-- `bash`, `curl`, `sudo`
-- `flatpak`, `snap`, `dnf`, `zypper`, `brew`, `nix-env`, `0install`, `spack`, `eget`, `fwupdmgr` - optional; each is skipped automatically when not installed
+- Linux with `bash`, `curl`, and `sudo` (or run `u` as root)
+- Any combination of supported package managers - optional; each is skipped automatically when not installed:
+  `apt`, `dnf`, `zypper`, `flatpak`, `snap`, `brew`, `nix-env`, `0install`, `spack`, `eget`, `fwupdmgr`
 - `apt-fast` - optional
 - `systemd` - optional, for autostart
 
@@ -90,44 +90,36 @@ u --help
 
 ## What `u` does
 
-`u` runs these phases in order:
+`u` runs these phases in order. Every package manager is optional and
+independent - no single distribution or package manager is required.
 
-1. **APT** (serial; owns the dpkg and APT locks)
-   - `apt update` - retries up to 5 times on lock contention
-   - checks for upgrades; if any exist, runs `apt full-upgrade -y`
-
-2. **Parallel package managers** (parallel, bounded by `UPDATE_JOBS`)
+1. **Package manager updates** (parallel, bounded by `UPDATE_JOBS`)
+   - APT: `apt update` (retries on lock contention), then `apt full-upgrade -y` only when upgrades exist
+   - DNF: `dnf upgrade --refresh -y`
+   - Zypper: `zypper refresh` and `zypper update -y`
    - Flatpak
    - Snap
-   - DNF
-   - Zypper
    - Homebrew
    - Nix
    - Zero Install
    - Spack
    - eget
+   - Firmware: `fwupdmgr refresh` and `fwupdmgr update -y` - exit code `2` ("no updatable devices") is treated as success
 
-3. **Plugins** (parallel, bounded by `UPDATE_JOBS`)
+2. **Plugins** (parallel, bounded by `UPDATE_JOBS`)
    - Every executable file matching `~/.local/bin/update-*` is discovered automatically.
    - Plugins run in parallel, bounded by `UPDATE_JOBS`.
 
-4. **Cleanup** (parallel, bounded by `UPDATE_JOBS`)
-   - APT: autoremove and purge
+3. **Cleanup** (parallel, bounded by `UPDATE_JOBS`)
+   - APT: `apt autoremove --purge -y` and `apt autoclean -y`
+   - DNF: `dnf autoremove -y` and `dnf clean all`
+   - Zypper: `zypper clean --all` and `zypper purge-kernels`
    - Flatpak: unused runtimes
    - Snap: disabled revisions
-   - DNF: autoremove and clean
-   - Zypper: clean and purge old kernels
    - Homebrew: cleanup
    - Nix: collect garbage
    - Zero Install: optimize store
    - Spack: clean
-
-5. **APT cache cleanup**
-   - `apt autoclean -y`
-
-6. **Firmware** (optional)
-   - `fwupdmgr refresh --force`
-   - `fwupdmgr update -y` - exit code `2` ("no updatable devices") is treated as success
 
 ---
 
@@ -135,7 +127,7 @@ u --help
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `UPDATE_JOBS` | `3` | Number of plugin jobs run in parallel |
+| `UPDATE_JOBS` | `3` | Number of jobs run in parallel in every phase |
 | `UPDATE_SKIP_PLUGINS` | empty | Space-separated plugin names or package prefixes to skip. `"rscode"` skips every `rscode-*` plugin. |
 | `UPDATE_USE_APT_FAST` | `0` | Use `apt-fast` when installed |
 | `UPDATE_APT_PIPELINE` | `0` | Enable APT HTTP pipelining options |
@@ -173,9 +165,10 @@ sudo systemctl disable system-updater.service
 
 ### Package managers
 
-Flatpak, Snap, DNF, Zypper, Homebrew, Nix, Zero Install, Spack and eget are
-independent of each other. `u` runs them in parallel with a small job limit,
-so updates from one manager never wait for another.
+APT, DNF, Zypper, Flatpak, Snap, Homebrew, Nix, Zero Install, Spack, eget,
+and firmware updates are independent of each other. `u` runs them in parallel
+with a bounded job limit, so updates from one manager never wait for another.
+Cleanup jobs run in parallel too.
 
 ### Plugins
 

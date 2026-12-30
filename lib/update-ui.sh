@@ -189,6 +189,8 @@ _spin_stop_apply() {
 # Cleanup
 # -----------------------------------------------------------------------------
 
+SUDO_KEEPALIVE_PID=""
+
 _cleanup() {
     if declare -F _script_cleanup >/dev/null 2>&1; then
         _script_cleanup || true
@@ -199,8 +201,14 @@ _cleanup() {
         wait "$SPID" 2>/dev/null || true
     fi
 
+    if [[ -n "${SUDO_KEEPALIVE_PID:-}" ]]; then
+        kill "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+        wait "$SUDO_KEEPALIVE_PID" 2>/dev/null || true
+        SUDO_KEEPALIVE_PID=""
+    fi
+
     if (( UI_HAD_FAILURE == 0 )); then
-        rm -f "$LOG_DIR"/* || true
+        rm -f "$LOG_FILE" || true
     else
         printf '\n📄 Log: %s%s%s\n' "$DIM" "$LOG_FILE" "$NC"
     fi
@@ -267,18 +275,26 @@ step_fn() {
     local function_name="$2"
     shift 2
 
-    log "=== $message ==="
+    local external_report="${UI_UPDATE_REPORT:-}"
+    local own_report=""
 
-    UI_UPDATE_REPORT="$(mktemp)"
+    if [[ -z "$external_report" ]]; then
+        own_report="$(mktemp)"
+        UI_UPDATE_REPORT="$own_report"
+    fi
     export UI_UPDATE_REPORT
+
+    log "=== $message ==="
 
     _spin_start "$message"
 
     if "$function_name" "$@" >> "$LOG_FILE" 2>&1; then
         local report=""
-        report="$(_read_report "$UI_UPDATE_REPORT")"
-        rm -f "$UI_UPDATE_REPORT"
-        unset UI_UPDATE_REPORT
+        if [[ -n "$own_report" ]]; then
+            report="$(_read_report "$own_report")"
+            rm -f "$own_report"
+            unset UI_UPDATE_REPORT
+        fi
 
         if [[ -n "$report" ]]; then
             _spin_kill
@@ -288,8 +304,10 @@ step_fn() {
         fi
         return 0
     else
-        rm -f "$UI_UPDATE_REPORT"
-        unset UI_UPDATE_REPORT
+        if [[ -n "$own_report" ]]; then
+            rm -f "$own_report"
+            unset UI_UPDATE_REPORT
+        fi
         _spin_stop fail
         return 1
     fi
@@ -393,7 +411,7 @@ run_parallel() {
         job_state[i]="running"
         (
             export UI_UPDATE_REPORT="${report_files[i]}"
-            if eval "${commands[i]}" > "${log_files[i]}" 2>&1; then
+            if "${commands[i]}" > "${log_files[i]}" 2>&1; then
                 printf 'done\n' > "${state_files[i]}"
             else
                 printf 'failed\n' > "${state_files[i]}"
@@ -522,6 +540,13 @@ run_parallel() {
         done
     fi
 
+    for (( i=0; i<total; i++ )); do
+        rm -f "${report_files[i]}" || true
+        if [[ "${job_state[i]}" == "done" ]]; then
+            rm -f "${log_files[i]}" || true
+        fi
+    done
+
     rm -rf "$state_dir"
     return "$overall"
 }
@@ -530,13 +555,161 @@ run_parallel() {
 # Sudo
 # -----------------------------------------------------------------------------
 
+SUDO=()
+if [[ "$EUID" -ne 0 ]]; then
+    SUDO=(sudo)
+fi
+
+as_root() {
+    if (( ${#SUDO[@]} > 0 )); then
+        "${SUDO[@]}" "$@"
+    else
+        "$@"
+    fi
+}
+
+github_api_get() {
+    local url="$1"
+    local curl_args=(-fsSL)
+
+    if [[ -n "${GITHUB_TOKEN:-}" ]]; then
+        curl_args+=(-H "Authorization: Bearer ${GITHUB_TOKEN}")
+    fi
+
+    curl "${curl_args[@]}" "$url"
+}
+
+github_release_tag() {
+    local json="${1:-}"
+    local tag=""
+
+    tag="$(
+        printf '%s\n' "$json" |
+            grep -oE '"tag_name"[[:space:]]*:[[:space:]]*"[^"]+"' |
+            head -n 1 |
+            sed -E 's/^.*"([^"]+)"$/\1/' ||
+            true
+    )"
+
+    printf '%s\n' "${tag#v}"
+}
+
+github_release_asset_urls() {
+    local json="${1:-}"
+
+    printf '%s\n' "$json" |
+        grep -oE '"browser_download_url"[[:space:]]*:[[:space:]]*"[^"]+"' |
+        sed -E 's/^.*"([^"]+)"$/\1/' ||
+        true
+}
+
+github_release_asset_url() {
+    local json="${1:-}"
+    local filename="$2"
+    local url=""
+
+    while IFS= read -r url; do
+        if [[ "${url##*/}" == "$filename" ]]; then
+            printf '%s\n' "$url"
+            return 0
+        fi
+    done < <(github_release_asset_urls "$json")
+
+    return 1
+}
+
+version_ge() {
+    local current="${1#v}"
+    local latest="${2#v}"
+    local highest
+
+    [[ "$current" == "$latest" ]] && return 0
+
+    highest="$(
+        printf '%s\n%s\n' "$current" "$latest" |
+            sort -V |
+            tail -n 1
+    )"
+    [[ "$highest" == "$current" ]]
+}
+
+deb_version_ge() {
+    local current="$1"
+    local latest="$2"
+
+    if command -v dpkg >/dev/null 2>&1; then
+        dpkg --compare-versions "$current" ge "$latest"
+    else
+        version_ge "$current" "$latest"
+    fi
+}
+
+deb_package_version() {
+    local package="$1"
+    local info status version
+
+    info="$(dpkg-query -W -f='${Status}|${Version}' "$package" 2>/dev/null)" || return 1
+    status="${info%%|*}"
+    version="${info#*|}"
+
+    if [[ "$status" != "install ok installed" || -z "$version" || "$version" == "$info" ]]; then
+        return 1
+    fi
+
+    printf '%s\n' "$version"
+}
+
+install_deb_package() {
+    local deb_file="$1"
+
+    if ! command -v apt >/dev/null 2>&1; then
+        echo "❌ apt is required to install .deb packages." >&2
+        return 1
+    fi
+
+    ensure_sudo || return 1
+    as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
+        apt -o DPkg::Lock::Timeout=60 install -y "$deb_file"
+}
+
+install_binary_atomic() {
+    local src="$1"
+    local destination="$2"
+    local directory tmp_file
+
+    directory="$(dirname "$destination")"
+    tmp_file="${destination}.tmp.$$"
+
+    if [[ -w "$directory" ]]; then
+        if ! install -m 0755 "$src" "$tmp_file"; then
+            rm -f "$tmp_file" || true
+            return 1
+        fi
+        mv -f "$tmp_file" "$destination" || {
+            rm -f "$tmp_file" || true
+            return 1
+        }
+        return 0
+    fi
+
+    ensure_sudo || return 1
+    if ! as_root install -m 0755 "$src" "$tmp_file"; then
+        as_root rm -f "$tmp_file" || true
+        return 1
+    fi
+    if ! as_root mv -f "$tmp_file" "$destination"; then
+        as_root rm -f "$tmp_file" || true
+        return 1
+    fi
+}
+
 ensure_sudo() {
     if [[ "$EUID" -eq 0 ]]; then
         return 0
     fi
 
     info "🔐 Requesting administrator privileges..."
-    sudo -v
+    sudo -v || return 1
 
     (
         while true; do
@@ -545,6 +718,8 @@ ensure_sudo() {
             kill -0 "$$" 2>/dev/null || exit
         done
     ) 2>/dev/null &
+    SUDO_KEEPALIVE_PID=$!
+    return 0
 }
 
 # -----------------------------------------------------------------------------
@@ -552,18 +727,15 @@ ensure_sudo() {
 # -----------------------------------------------------------------------------
 
 detect_arch() {
-    if command -v dpkg >/dev/null 2>&1; then
-        dpkg --print-architecture
-        return
-    fi
-
     case "$(uname -m)" in
-        x86_64)  echo "amd64" ;;
-        aarch64) echo "arm64" ;;
-        armv7l)  echo "armhf" ;;
-        i686)    echo "i386" ;;
-        riscv64) echo "riscv64" ;;
-        *)       uname -m ;;
+        x86_64|amd64)   echo "amd64" ;;
+        aarch64|arm64)  echo "arm64" ;;
+        armv7l|armv7)   echo "armhf" ;;
+        i386|i686)      echo "i386" ;;
+        riscv64)        echo "riscv64" ;;
+        ppc64le)        echo "ppc64le" ;;
+        s390x)          echo "s390x" ;;
+        *)              uname -m ;;
     esac
 }
 
